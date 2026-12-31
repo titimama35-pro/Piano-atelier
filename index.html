@@ -726,6 +726,17 @@ const S={song:null,all:[],notes:[],accomp:[],bar:4,nBars:1,range:[1,1],t0:0,t1:4
   playing:false,started:false,demo:false,mode:store.get("mode","wait"),hands:"R",bpm:80,idx:0,aIdx:0,ok:0,err:0,miss:0,done:false,waiting:false,laps:0};
 const matches=(p,t)=>p===t||(OPT.tol&&p%12===t%12);
 
+/* mesures : un morceau peut changer de chiffrage en cours de route (song.meter = [[temps, numérateur, dénominateur], ...]) */
+function tsOf(song){if(song.ts)return song.ts.split("/").map(Number);const b=song.bar||4;return Number.isInteger(b)?[b,4]:[Math.round(b*2),8]}
+function buildBars(song,end){
+  const def=tsOf(song),src=(song.meter||[]).map(x=>x.slice()).sort((a,b)=>a[0]-b[0]);
+  const ch=src.filter(x=>x[0]>1e-6);ch.unshift([0,...(src.length&&src[0][0]<=1e-6?[src[0][1],src[0][2]]:def)]);
+  const starts=[],ts=[];let t=0,i=0,g=0;
+  while(t<end-1e-6&&g++<20000){while(i+1<ch.length&&ch[i+1][0]<=t+1e-6)i++;const n=ch[i][1],d=ch[i][2];let nt=t+n*4/d;if(i+1<ch.length&&ch[i+1][0]<nt-1e-6)nt=ch[i+1][0];starts.push(t);ts.push([n,d]);t=nt}
+  if(!starts.length){starts.push(0);ts.push(def);t=def[0]*4/def[1]}
+  starts.push(t);return{starts,ts,n:starts.length-1};
+}
+function barAt(beat,B=S.B){const st=B.starts;let lo=0,hi=B.n-1,r=0;while(lo<=hi){const m=(lo+hi)>>1;if(st[m]<=beat+1e-6){r=m;lo=m+1}else hi=m-1}return r}
 function loadSong(id){
   S.task=null;
   const song=allSongs().find(s=>s.id===id)||SONGS[1];
@@ -733,7 +744,7 @@ function loadSong(id){
   try{S.all=songNotes(song)}catch(e){msg("Ce morceau est illisible : "+e.message);S.all=parseNotes("Do4")}
   S.bar=song.bar||4;
   const end=Math.max(...S.all.map(n=>n.start+n.dur));
-  S.nBars=Math.max(1,Math.ceil(end/S.bar-1e-6));
+  S.B=buildBars(song,end);S.nBars=S.B.n;
   const saved=store.get("range:"+song.id,null);
   S.range=saved&&saved[1]<=S.nBars?saved:[1,S.nBars];
   $("r-a").max=$("r-b").max=S.nBars;$("r-a").value=S.range[0];$("r-b").value=S.range[1];
@@ -757,7 +768,7 @@ function simplifyChords(list){
   return out.sort((a,b)=>a.start-b.start||a.m-b.m);
 }
 function buildPractice(){
-  const[a,b]=S.range;S.t0=(a-1)*S.bar;S.t1=b*S.bar;
+  const[a,b]=S.range;S.t0=S.B.starts[a-1];S.t1=S.B.starts[b];
   const inR=S.all.filter(n=>n.start>=S.t0-1e-6&&n.start<S.t1-1e-6);
   const sel=n=>S.hands==="B"||n.hand===S.hands;
   let prac=inR.filter(sel);if(OPT.simplify)prac=simplifyChords(prac);
@@ -873,8 +884,7 @@ function drawFall(){
   cx.fillStyle="#2a2a2e";
   for(const k of KB.keys)if(!k.b&&(k.m%12===0||k.m%12===5)&&k.x>0)cx.fillRect(Math.round(k.x*uw),0,1,H);
   cx.font="600 11px Figtree, system-ui, sans-serif";cx.textAlign="left";cx.textBaseline="bottom";
-  const firstBar=Math.max(0,Math.ceil(S.t/S.bar));
-  for(let b=firstBar;b*S.bar<S.t+H/ppb;b++){const y=Math.round(H-(b*S.bar-S.t)*ppb);cx.fillStyle="#2c2c31";cx.fillRect(0,y,W,1);cx.fillStyle="#55555e";cx.fillText(String(b+1),4,y-2)}
+  for(let b=barAt(Math.max(0,S.t));b<S.B.n;b++){const bs=S.B.starts[b];if(bs<S.t-1e-6)continue;if(bs>S.t+H/ppb)break;const y=Math.round(H-(bs-S.t)*ppb);cx.fillStyle="#2c2c31";cx.fillRect(0,y,W,1);cx.fillStyle="#55555e";cx.fillText(String(b+1),4,y-2)}
   const pos={};for(const k of KB.keys)pos[k.m]=k;
   const curEnd=groupEnd(S.idx);
   const drawList=(list,isPrac)=>{for(let i=0;i<list.length;i++){const n=list[i];
@@ -914,9 +924,9 @@ function drawSheet(){
   c.save();c.beginPath();c.rect(left,0,W-left,H);c.clip();
   // mesures
   c.strokeStyle="#8d8a82";c.fillStyle="#8d8a82";c.font="600 10px Figtree, system-ui";
-  const b0=Math.max(0,Math.floor((S.t-(playX-left)/ppb)/S.bar));
-  for(let b=b0;b*S.bar<S.t+(W-playX)/ppb+S.bar;b++){
-    const x=Math.round(playX+(b*S.bar-S.t)*ppb)+.5;if(x<left)continue;
+  for(let b=barAt(Math.max(0,S.t-(playX-left)/ppb));b<=S.B.n;b++){
+    const bs=S.B.starts[b];if(bs>S.t+(W-playX)/ppb+1)break;
+    const x=Math.round(playX+(bs-S.t)*ppb)+.5;if(x<left)continue;
     c.beginPath();c.moveTo(x,tTop);c.lineTo(x,tBot);c.moveTo(x,bTop);c.lineTo(x,bBot);c.stroke();c.fillText(String(b+1),x+3,tTop-6);
   }
   // tête de lecture
@@ -962,7 +972,7 @@ function loop(now){
     // autre main
     while(S.aIdx<S.accomp.length&&S.accomp[S.aIdx].start<=S.t){const n=S.accomp[S.aIdx++];if(S.demo||OPT.accomp)tone(n.m,n.dur*60/S.bpm*.95,S.demo?1:.7,true)}
     // métronome
-    if(OPT.metro&&!S.demo&&S.t>prevT){const b=Math.floor(S.t+1e-6);if(b>Math.floor(prevT+1e-6))click(((b%S.bar)+S.bar)%S.bar===0)}
+    if(OPT.metro&&!S.demo&&S.t>prevT){const b=Math.floor(S.t+1e-6);if(b>Math.floor(prevT+1e-6))click(Math.abs(S.B.starts[barAt(b)]-b)<1e-6)}
     if(S.idx>=S.notes.length&&S.t>=S.t1-0.01)lapDone();
     if(OPT.guide&&!S.demo){const g=currentGroup();setTargets(g.length&&g[0].start-S.t<2?g.filter(n=>n.state==="pending").map(n=>n.m):[])}
   }
@@ -1056,7 +1066,7 @@ function parseMidiFile(buf){
   if(str(0,4)!=="MThd")throw new Error("Ce n'est pas un fichier MIDI valide.");
   const ntr=d.getUint16(10),div=d.getUint16(12);
   if(div&0x8000)throw new Error("Ce format MIDI (SMPTE) n'est pas géré.");
-  let p=8+d.getUint32(4),tempo=null,bar=null;const parts=[];const dec=new TextDecoder("latin1");
+  let p=8+d.getUint32(4),tempo=null,bar=null;const parts=[],meters=[];const dec=new TextDecoder("latin1");
   for(let t=0;t<ntr&&p<buf.byteLength-8;t++){
     while(p<buf.byteLength-8&&str(p,4)!=="MTrk")p+=8+d.getUint32(p+4);
     if(p>=buf.byteLength-8)break;
@@ -1068,7 +1078,7 @@ function parseMidiFile(buf){
       if(st&0x80){q++;if(st<0xF0)status=st}else st=status;
       if(st===0xFF){const type=u8[q++],l=vlq();
         if(type===0x51&&tempo==null)tempo=60000000/((u8[q]<<16)|(u8[q+1]<<8)|u8[q+2]);
-        if(type===0x58&&bar==null)bar=u8[q]*4/Math.pow(2,u8[q+1]);
+        if(type===0x58){const nn=u8[q],dd=Math.pow(2,u8[q+1]);if(bar==null)bar=nn*4/dd;meters.push([r3(tick/div),nn,dd])}
         if(type===0x03&&!name)name=dec.decode(u8.subarray(q,q+l)).trim();
         q+=l}
       else if(st===0xF0||st===0xF7){q+=vlq()}
@@ -1080,7 +1090,7 @@ function parseMidiFile(buf){
     const chs=Object.keys(byCh);
     chs.forEach(ch=>parts.push({label:(name||"Piste "+(t+1))+(chs.length>1?" · canal "+(+ch+1):""),notes:byCh[ch]}));
   }
-  return{bpm:tempo?Math.round(tempo):null,bar:bar||4,parts};
+  return{bpm:tempo?Math.round(tempo):null,bar:bar||4,meter:meters,parts};
 }
 
 /* ================= lecture MusicXML ================= */
@@ -1094,14 +1104,14 @@ function parseMusicXML(text){
   const txt=(el,sel)=>{const x=el&&el.querySelector(sel);return x?x.textContent.trim():""};
   const title=txt(root,"work > work-title")||txt(root,"movement-title")||"";
   const names={};root.querySelectorAll("part-list > score-part").forEach(sp=>names[sp.getAttribute("id")]=txt(sp,"part-name"));
-  let tempo=null,bar=null;const parts=[];
+  let tempo=null,bar=null;const parts=[],meters=[];
   for(const part of root.querySelectorAll(":scope > part")){
     let div=1,t=0,lastStart=0;const notes=[],ties={};
     for(const meas of part.children){if(meas.nodeName!=="measure")continue;
       for(const el of meas.children){
         const nn=el.nodeName;
         if(nn==="attributes"){const dv=el.querySelector("divisions");if(dv)div=+dv.textContent||1;
-          const ti=el.querySelector("time");if(ti&&bar==null){const bs=parseInt(txt(ti,"beats")),bt=+txt(ti,"beat-type");if(bs&&bt)bar=bs*4/bt}}
+          const ti=el.querySelector("time");if(ti){const bs=parseInt(txt(ti,"beats")),bt=+txt(ti,"beat-type");if(bs&&bt){if(bar==null)bar=bs*4/bt;meters.push([r3(t),bs,bt])}}}
         else if(nn==="direction"||nn==="sound"){const s=nn==="sound"?el:el.querySelector("sound");if(s&&s.getAttribute("tempo")&&tempo==null)tempo=+s.getAttribute("tempo")}
         else if(nn==="backup")t-=(+txt(el,"duration")||0)/div;
         else if(nn==="forward")t+=(+txt(el,"duration")||0)/div;
@@ -1127,7 +1137,7 @@ function parseMusicXML(text){
     if(staves.length>1)staves.forEach(st=>parts.push({label:base+" · portée "+st,hand:st===1?"R":"L",notes:notes.filter(n=>n.staff===st)}));
     else if(notes.length)parts.push({label:base,notes});
   }
-  return{title,bpm:tempo?Math.round(tempo):null,bar:bar||4,parts};
+  return{title,bpm:tempo?Math.round(tempo):null,bar:bar||4,meter:meters,parts};
 }
 async function unzip(buf){
   const d=new DataView(buf);let e=buf.byteLength-22;
@@ -1187,7 +1197,7 @@ async function handleFile(f){
     if(!r.parts.length)throw new Error("Aucune note trouvée dans ce fichier.");
     IMP=r;$("i-err").textContent="";
     $("i-name").value=r.title||f.name.replace(/\.[^.]+$/,"").replace(/[_-]+/g," ");
-    $("i-bpm").value=Math.max(30,Math.min(200,r.bpm||80));
+    $("i-bpm").value=r.bpm&&r.bpm<=140?Math.max(30,r.bpm):72;
     const pianoIdx=r.parts.findIndex(p=>/piano|klavier|keyboard/i.test(p.label));
     const med=p=>{const ms=p.notes.map(n=>n.m).sort((a,b)=>a-b);return ms[ms.length>>1]};
     if(r.parts.length===2&&!r.parts.some(p=>p.hand)&&!r.parts.some(p=>/left|gauche|right|droite|\blh\b|\brh\b/i.test(p.label))){const hi=med(r.parts[0])>=med(r.parts[1])?0:1;r.parts[hi].hand="R";r.parts[1-hi].hand="L"}
@@ -1206,10 +1216,14 @@ $("i-save").onclick=()=>{
     IMP.parts[i].notes.forEach(n=>data.push([n.m,n.start,n.dur,h==="L"||(h==="split"&&n.m<60)?1:0]))});
   if(!data.length){$("i-err").textContent="Cochez au moins une partie.";return}
   data.sort((a,b)=>a[1]-b[1]||a[0]-b[0]);
-  const bar=IMP.bar||4,shift=Math.floor(data[0][1]/bar)*bar;
+  const bar=IMP.bar||4;
+  const mt=[...new Map((IMP.meter||[]).sort((a,b)=>a[0]-b[0]).map(x=>[x[0],x])).values()];
+  const tmpSong={bar,meter:mt},B0=buildBars(tmpSong,data[0][1]+1),shift=B0.starts[barAt(data[0][1],B0)];
   const seen=new Set(),clean=[];
   for(const n of data){n[1]=r3(n[1]-shift);const k=n[0]+"|"+n[1];if(!seen.has(k)){seen.add(k);clean.push(n)}}
   const s={id:"i"+Date.now(),title:$("i-name").value.trim()||"Partition importée",level:"Importés",bpm:Math.max(30,Math.min(200,+$("i-bpm").value||80)),bar,data:clean};
+  {const mm=mt.map(x=>[r3(Math.max(0,x[0]-shift)),x[1],x[2]]).filter((x,i,a)=>i===0||x[1]!==a[i-1][1]||x[2]!==a[i-1][2]);
+   if(mm.length){s.ts=mm[0][1]+"/"+mm[0][2];s.bar=mm[0][1]*4/mm[0][2];if(mm.length>1)s.meter=mm}}
   custom.push(s);
   if(!store.set("custom",custom)){custom.pop();$("i-err").textContent="Plus de place pour enregistrer ce morceau. Supprimez-en un autre.";return}
   fillSongs();$("song").value=s.id;loadSong(s.id);$("importer").hidden=true;
@@ -1947,7 +1961,7 @@ function coWrong(exp,played){
   coNote(exp.m,false);
   if(played!=null&&played!==exp.m){const k=exp.m+">"+played;CO.conf[k]=(CO.conf[k]||0)+1}
   if(!S.song)return;
-  const b=Math.floor(exp.start/S.bar+1e-6)+1;S.runBars[b]=(S.runBars[b]||0)+1;
+  const b=barAt(exp.start)+1;S.runBars[b]=(S.runBars[b]||0)+1;
   if(/^x-/.test(S.song.id))return;
   const o=CO.bars[S.song.id]=CO.bars[S.song.id]||{};o[b]=(o[b]||0)+1;
 }
@@ -2006,7 +2020,7 @@ function ensureExercise(){
 const HN={R:"Main droite",L:"Main gauche",B:"Deux mains"};
 const planCache={};
 function planFor(song){
-  const all=songNotes(song),bar=song.bar||4,end=Math.max(...all.map(n=>n.start+n.dur)),nb=Math.max(1,Math.ceil(end/bar-1e-6));
+  const all=songNotes(song),end=Math.max(...all.map(n=>n.start+n.dur)),nb=buildBars(song,end).n;
   const hasL=all.some(n=>n.hand==="L"),hasR=all.some(n=>n.hand==="R"),secLen=nb>=48?8:nb>=8?4:nb;
   const st=[{k:"listen",t:"Écouter le morceau",d:"Écoutez le morceau en entier pour avoir la mélodie en tête, et suivez la cascade des yeux."}];
   const hands=[];if(hasR)hands.push("R");if(hasL)hands.push("L");
@@ -2252,7 +2266,7 @@ function toMusicXML(song,all,barBeats){
   const ts=song.ts?song.ts.split("/").map(Number):Number.isInteger(barBeats)?[barBeats,4]:[Math.round(barBeats*2),8];
   const hands=["R","L"].filter(h=>all.some(n=>n.hand===h));
   const fifths=song.fifths!=null?song.fifths:guessFifths(all);
-  const end=Math.max(...all.map(n=>qz(n.start)+Math.max(3,qz(n.dur))));const nb=Math.max(1,Math.ceil(end/bar));
+  const end=Math.max(...all.map(n=>qz(n.start)+Math.max(3,qz(n.dur))));const BB=buildBars(song,end/DIV),nb=BB.n;
   const staves=hands.map((h,i)=>{
     const ns=all.filter(n=>n.hand===h).map(n=>({m:n.m,s:qz(n.start),e:qz(n.start)+Math.max(3,qz(n.dur))})).sort((a,b)=>a.s-b.s||(b.e-b.s)-(a.e-a.s)||a.m-b.m);
     const voices=[];
@@ -2279,8 +2293,9 @@ function toMusicXML(song,all,barBeats){
   };
   let meas="";
   for(let b=0;b<nb;b++){
-    const ms0=b*bar,me=ms0+bar;let x=`<measure number="${b+1}">`;
-    if(b===0)x+=`<attributes><divisions>${DIV}</divisions><key><fifths>${fifths}</fifths></key><time><beats>${ts[0]}</beats><beat-type>${ts[1]}</beat-type></time>${staves.length>1?`<staves>${staves.length}</staves>`:""}${staves.map(s=>`<clef number="${s.num}"><sign>${s.clef}</sign><line>${s.clef==="G"?2:4}</line></clef>`).join("")}</attributes>`;
+    const ms0=Math.round(BB.starts[b]*DIV),me=Math.round(BB.starts[b+1]*DIV),bar=me-ms0,tsb=BB.ts[b];let x=`<measure number="${b+1}">`;
+    if(b>0&&(tsb[0]!==BB.ts[b-1][0]||tsb[1]!==BB.ts[b-1][1]))x+=`<attributes><time><beats>${tsb[0]}</beats><beat-type>${tsb[1]}</beat-type></time></attributes>`;
+    if(b===0)x+=`<attributes><divisions>${DIV}</divisions><key><fifths>${fifths}</fifths></key><time><beats>${BB.ts[0][0]}</beats><beat-type>${BB.ts[0][1]}</beat-type></time>${staves.length>1?`<staves>${staves.length}</staves>`:""}${staves.map(s=>`<clef number="${s.num}"><sign>${s.clef}</sign><line>${s.clef==="G"?2:4}</line></clef>`).join("")}</attributes>`;
     let first=true,vn=0;
     staves.forEach(stf=>{
       const vlist=stf.voices.length?stf.voices:[[]];
@@ -2534,8 +2549,10 @@ function simplifyNotes(all,barBeats,o){
   out.push(...mel);
   // basse : une note par mesure (niveau 2) ou par temps (niveau 3)
   if(o.level>=2&&bassSrc.length){
-    const end=Math.max(...all.map(n=>n.start+n.dur)),step=o.level===2?barBeats:1;
-    for(let b=0;b<end-1e-6;b+=step){
+    const end=Math.max(...all.map(n=>n.start+n.dur));
+    const pts=o.level===2&&o.bars?o.bars:null;
+    for(let k=0,b=0;pts?k<pts.length-1:b<end-1e-6;k++,b=pts?pts[k]:b+1){
+      if(pts)b=pts[k];const step=pts?pts[k+1]-pts[k]:o.level===2?barBeats:1;
       const win=bassSrc.filter(n=>n.start>=b-1e-6&&n.start<b+Math.min(step,1)-1e-6);if(!win.length)continue;
       let m=Math.min(...win.map(n=>n.m));while(m>55)m-=12;while(m<36)m+=12;
       out.push({m,start:r3(b),dur:r3(Math.min(step,end-b)),hand:"L"});
@@ -2556,7 +2573,7 @@ function simpUI(){
   document.querySelectorAll("#s-level button").forEach(b=>b.setAttribute("aria-pressed",+b.dataset.v===SIMP.level));
   document.querySelectorAll("#s-c button").forEach(b=>b.setAttribute("aria-pressed",(b.dataset.v==="1")===SIMP.toC));
   if(!S.song)return;
-  const r=simplifyNotes(S.all,S.bar,{...SIMP,fifths:S.song.fifths}),L=r.notes.filter(n=>n.hand==="L").length;
+  const r=simplifyNotes(S.all,S.bar,{...SIMP,fifths:S.song.fifths,bars:S.B.starts}),L=r.notes.filter(n=>n.hand==="L").length;
   const names=["la mélodie seule","la mélodie et une basse par mesure","la mélodie et une basse sur chaque temps"];
   $("s-info").textContent=`« ${S.song.title} » : ${S.all.length} notes dans l'original, ${r.notes.length} dans la version facile (${names[SIMP.level-1]}).`+(SIMP.toC?(r.shift?` Transposé de ${Math.abs(r.shift)} demi-ton${Math.abs(r.shift)>1?"s":""} ${r.shift>0?"vers le haut":"vers le bas"} pour jouer en do majeur ou la mineur.`:" Déjà en do (ou la mineur) : rien à transposer."):"");
 }
@@ -2565,9 +2582,9 @@ $("s-cancel").onclick=()=>$("simplifier").hidden=true;
 document.querySelectorAll("#s-level button").forEach(b=>b.onclick=()=>{SIMP.level=+b.dataset.v;store.set("simpLevel",SIMP.level);simpUI()});
 document.querySelectorAll("#s-c button").forEach(b=>b.onclick=()=>{SIMP.toC=b.dataset.v==="1";store.set("simpC",SIMP.toC);simpUI()});
 $("s-save").onclick=()=>{
-  const src=S.song,r=simplifyNotes(S.all,S.bar,{...SIMP,fifths:src.fifths});if(!r.notes.length){$("s-err").textContent="Ce morceau n'a pas de notes à simplifier.";return}
+  const src=S.song,r=simplifyNotes(S.all,S.bar,{...SIMP,fifths:src.fifths,bars:S.B.starts});if(!r.notes.length){$("s-err").textContent="Ce morceau n'a pas de notes à simplifier.";return}
   const base=src.title.replace(/ · (version originale|version facile.*|facile.*)$/,"");
-  const s={id:"c"+Date.now(),title:`${base} · facile, niveau ${SIMP.level}`+(SIMP.toC&&r.shift?" (en do)":""),level:"Versions faciles",bpm:Math.max(40,Math.round(src.bpm*.85)),bar:S.bar,
+  const s={id:"c"+Date.now(),title:`${base} · facile, niveau ${SIMP.level}`+(SIMP.toC&&r.shift?" (en do)":""),level:"Versions faciles",bpm:Math.max(40,Math.round(Math.min(src.bpm,140)*.85)),bar:S.bar,meter:src.meter,
     data:r.notes.sort((a,b)=>a.start-b.start||a.m-b.m).map(n=>[n.m,r3(n.start),r3(n.dur),n.hand==="L"?1:0])};
   if(src.ts)s.ts=src.ts;if(SIMP.toC)s.fifths=0;
   custom.push(s);if(!store.set("custom",custom)){custom.pop();$("s-err").textContent="Plus de place pour enregistrer ce morceau. Supprimez-en un autre.";return}
