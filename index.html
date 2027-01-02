@@ -1521,14 +1521,15 @@ function coSkill(id,right){
 }
 
 /* ================= 1. lecture de notes ================= */
-exReg({id:"read",t:"Lecture de notes",g:"Lire",defaults:{clef:"treble",range:"staff",acc:0,mode:"free"},cur:null,timer:null,chrono:null,
+exReg({id:"read",t:"Lecture de notes",g:"Lire",defaults:{clef:"treble",range:"staff",acc:0,mode:"free",oct:"exact"},cur:null,timer:null,chrono:null,
   render(el){
     const c=this.cfg;
     exShell(el,this,"Lecture de notes","Nommez la note, ou jouez-la sur votre piano. En grand-portée, il faut jouer la note à la bonne octave.",
       xset("Clé",segH("clef",[["treble","Sol"],["bass","Fa"],["both","Les deux"],["grand","Grand-portée"]],c.clef))+
       xset("Étendue",segH("range",[["staff","Sur la portée"],["ledger","Lignes supplémentaires"]],c.range))+
       xset("Altérations",segH("acc",[[0,"Non"],[1,"Dièses et bémols"]],c.acc))+
-      xset("Mode",segH("mode",[["free","Libre"],["chrono","Chrono 60 s"]],c.mode)),
+      xset("Mode",segH("mode",[["free","Libre"],["chrono","Chrono 60 s"]],c.mode))+
+      xset("Octave au piano",segH("oct",[["exact","Exacte"],["free","Libre"]],c.oct)),
       `<div class="fig" id="x-staff"></div><div id="x-ans"></div><div id="x-chrono"></div>`);
     this.layout();this.next();
   },
@@ -1562,17 +1563,20 @@ exReg({id:"read",t:"Lecture de notes",g:"Lire",defaults:{clef:"treble",range:"st
     $("x-staff").innerHTML=drawStaff({clef:cl==="grand"?"grand":cl,notes:[{st,acc,si}],width:cl==="grand"?300:300,gap:cl==="grand"?13:16});
     fb("");kbClear();document.querySelectorAll("#x-ans .answers button").forEach(b=>b.className="");
   },
-  note(m){this.answer(m,false)},
+  // le clavier à l'écran et le clavier d'ordinateur n'ont qu'une octave : là, seul le nom de la note compte
+  note(m,src){if((src==="souris"||src==="clavier")&&this.cfg.clef!=="grand")this.answer(m%12,true);else this.answer(m,false)},
   answer(v,byPc){
     const q=this.cur;if(!q||q.lock)return;if(this.cfg.mode==="chrono"&&!this.chrono)return;
-    const strict=this.cfg.clef==="grand"&&!byPc;
-    const right=strict?v===q.m:(byPc?v===q.m%12:v%12===q.m%12);
+    // au piano (MIDI, micro, clavier, clic) l'octave compte, sauf si l'on choisit « Octave libre »
+    const strict=!byPc&&(this.cfg.clef==="grand"||this.cfg.oct!=="free");
+    const samePc=byPc?v===q.m%12:v%12===q.m%12,octOff=!byPc&&samePc&&v!==q.m;
+    const right=strict?v===q.m:samePc;
     q.lock=true;
     if(!q.acc){const r=CO.read[q.m]=CO.read[q.m]||[0,0];r[right?0:1]++}
     exResult(this,right);if(this.chrono&&right)this.chrono.ok++;
     const nm=spellName(q.st,q.acc);
-    if(right){fb("Juste : "+nm,"ok");const b=document.querySelector(`#x-ans .answers button[data-pc="${q.m%12}"]`);if(b)b.className="right";if(!byPc){}else tone(q.m,.4,1,true);kbMark(byPc?q.m:v,"ok")}
-    else{fb(`C'était ${nm}`+(byPc?"":` · vous avez joué ${nameOf(v)}`),"no");
+    if(right){fb("Juste : "+nm+(octOff?` · bonne note, mais vous avez joué ${nameOf(v)} : l'octave n'est pas comptée en mode « Libre »`:""),"ok");const b=document.querySelector(`#x-ans .answers button[data-pc="${q.m%12}"]`);if(b)b.className="right";if(!byPc){}else tone(q.m,.4,1,true);kbMark(byPc?q.m:v,"ok")}
+    else{fb(octOff?`Bonne note, mauvaise octave : c'était ${nm}, vous avez joué ${nameOf(v)}. Comptez les lignes à partir du Do le plus proche.`:`C'était ${nm}`+(byPc?"":` · vous avez joué ${nameOf(v)}`),"no");
       const b=document.querySelector(`#x-ans .answers button[data-pc="${byPc?v:v%12}"]`);if(b&&!isBlack(v))b.className="wrong";const g=document.querySelector(`#x-ans .answers button[data-pc="${q.m%12}"]`);if(g)g.className="right";
       if(!byPc)kbMark(v,"bad",900);kbMark(q.m,"hint",1500);
       $("x-staff").innerHTML=drawStaff({clef:q.cl==="grand"?"grand":q.cl,notes:[{st:q.st,acc:q.acc,si:q.si,color:CORAL,label:nm}],labels:true,width:300,gap:q.cl==="grand"?13:16})}
